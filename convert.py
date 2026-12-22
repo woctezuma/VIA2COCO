@@ -5,15 +5,26 @@ import json
 import getArea
 
 
+def _utcnow_iso():
+    return (
+        datetime.datetime.now(datetime.timezone.utc)
+        .replace(tzinfo=None)
+        .isoformat(" ")
+    )
+
+
 def create_image_info(
     image_id,
     file_name,
     image_size,
-    date_captured=datetime.datetime.utcnow().isoformat(" "),
+    date_captured=None,
     license_id=1,
     coco_url="",
     flickr_url="",
 ):
+    if date_captured is None:
+        date_captured = _utcnow_iso()
+
     image_info = {
         "id": image_id,
         "file_name": file_name,
@@ -44,12 +55,50 @@ def create_annotation_info(
     return annotation_info
 
 
-def get_segmenation(coord_x, coord_y):
+def get_segmentation(coord_x, coord_y):
     seg = []
     for x, y in zip(coord_x, coord_y):
         seg.append(x)
         seg.append(y)
     return [seg]
+
+
+get_segmenation = get_segmentation
+
+
+def _iter_regions(regions):
+    if isinstance(regions, dict):
+        return list(regions.values())
+    return list(regions)
+
+
+def _get_shape_geometry(shape_attributes):
+    shape_name = shape_attributes.get("name", "polygon")
+
+    if shape_name == "polygon":
+        points_x = shape_attributes["all_points_x"]
+        points_y = shape_attributes["all_points_y"]
+        area = getArea.GetAreaOfPolyGon(points_x, points_y)
+        min_x = min(points_x)
+        max_x = max(points_x)
+        min_y = min(points_y)
+        max_y = max(points_y)
+        box = [min_x, min_y, max_x - min_x, max_y - min_y]
+        segmentation = get_segmentation(points_x, points_y)
+    elif shape_name == "rect":
+        x = shape_attributes["x"]
+        y = shape_attributes["y"]
+        width = shape_attributes["width"]
+        height = shape_attributes["height"]
+        area = width * height
+        box = [x, y, width, height]
+        segmentation = get_segmentation(
+            [x, x + width, x + width, x], [y, y, y + height, y + height]
+        )
+    else:
+        return None
+
+    return area, box, segmentation
 
 
 def convert(
@@ -79,6 +128,11 @@ def convert(
     if super_categories is None:
         default_super_category = "bone"
         super_categories = [default_super_category for _ in categories]
+    elif len(super_categories) != len(categories):
+        raise ValueError(
+            "categories and super_categories should have the same length, "
+            "got {} and {}".format(len(categories), len(super_categories))
+        )
 
     coco_output = {}
     coco_output["info"] = {
@@ -87,7 +141,7 @@ def convert(
         "version": "0.1.0",
         "year": 2018,
         "contributor": "waspinator",
-        "date_created": datetime.datetime.utcnow().isoformat(" "),
+        "date_created": _utcnow_iso(),
     }
     coco_output["licenses"] = [
         {
@@ -107,17 +161,23 @@ def convert(
     coco_output["images"] = []
     coco_output["annotations"] = []
 
-    ann = json.load(open(annpath))
+    with open(annpath) as f:
+        ann = json.load(f)
+
+    if "_via_img_metadata" in ann:
+        ann = ann["_via_img_metadata"]
+
     # annotations id start from zero
     ann_id = 0
     # in VIA annotations, keys are image name
     for img_id, key in enumerate(ann.keys()):
 
         filename = ann[key]["filename"]
-        img = Image.open(imgdir + filename)
+        with Image.open(os.path.join(imgdir, filename)) as img:
+            image_size = img.size
         # make image info and storage it in coco_output['images']
         image_info = create_image_info(
-            img_id, os.path.basename(filename), image_size=img.size
+            img_id, os.path.basename(filename), image_size=image_size
         )
         # Caveat: image shapes are conventionally (height, width) whereas image sizes are conventionally (width, height)
         # References:
@@ -126,8 +186,8 @@ def convert(
         coco_output["images"].append(image_info)
         regions = ann[key]["regions"]
         # for one image ,there are many regions,they share the same img id
-        for region in regions:
-            region_attributes = regions[region]["region_attributes"]
+        for region in _iter_regions(regions):
+            region_attributes = region["region_attributes"]
             try:
                 cat_name = region_attributes["label"]
             except KeyError:
@@ -138,16 +198,16 @@ def convert(
                 print("Skipping unknown category {} in {}".format(cat_name, filename))
                 continue
             iscrowd = 0
-            shape_attributes = regions[region]["shape_attributes"]
-            points_x = shape_attributes["all_points_x"]
-            points_y = shape_attributes["all_points_y"]
-            area = getArea.GetAreaOfPolyGon(points_x, points_y)
-            min_x = min(points_x)
-            max_x = max(points_x)
-            min_y = min(points_y)
-            max_y = max(points_y)
-            box = [min_x, min_y, max_x - min_x, max_y - min_y]
-            segmentation = get_segmenation(points_x, points_y)
+            shape_attributes = region["shape_attributes"]
+            geometry = _get_shape_geometry(shape_attributes)
+            if geometry is None:
+                print(
+                    "Skipping unsupported shape {} in {}".format(
+                        shape_attributes.get("name"), filename
+                    )
+                )
+                continue
+            area, box, segmentation = geometry
             # make annotations info and storage it in coco_output['annotations']
             ann_info = create_annotation_info(
                 ann_id, img_id, cat_id, iscrowd, area, box, segmentation
