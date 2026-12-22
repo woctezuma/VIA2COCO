@@ -2,9 +2,12 @@
 
 This repository contains Python code to convert annotations from Oxford's VGG Image Annotator (VIA) to Microsoft's Common Objects in Context (COCO) format.
 
+Both VIA v1 and VIA v2 JSON exports are supported. Polygon and rectangle regions are converted; regions with other shapes (e.g. circle, ellipse, point) are skipped with a warning, as are regions with an unknown category.
+
 ## Installation
 
 - Install the latest version of [Python 3.X](https://www.python.org/downloads/).
+- Install the dependencies: `pip install -r requirements.txt`.
 
 ## Usage
 
@@ -70,7 +73,7 @@ It is also possible to specify a list of super-categories.
 
 Caveat:
 -   super-categories can have the same name,
--   the lists of categories and super-categories should have the same length,
+-   the lists of categories and super-categories should have the same length (a `ValueError` is raised otherwise),
 -   the order matters, as it will be used to match categories and super-categories. 
 
 ```python
@@ -88,6 +91,12 @@ coco_dict = via2coco.convert(
     categories=categories,
     super_categories=super_categories,
 )
+```
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
 ```
 
 ## References
